@@ -87,7 +87,8 @@ type ipEntry struct {
 	Failure int
 }
 
-func (e ipEntry) String() string {
+// Not a String method: under Yaegi, methods make ipEntry unencodable by gob.
+func formatIPEntry(e ipEntry) string {
 	switch e.Failure {
 	case failureTimeout:
 		return fmt.Sprintf("{lookup timeout %s}", e.Timestamp)
@@ -442,7 +443,7 @@ func (a *GeoBlock) allowDenyCachedRequestIP(requestIPAddr *net.IP, req *http.Req
 	}
 
 	if a.logAPIRequests {
-		a.infoLogger.Printf("%s: [%s] loaded from database: %s", a.name, requestIPAddr, entry)
+		a.infoLogger.Printf("%s: [%s] loaded from database: %s", a.name, requestIPAddr, formatIPEntry(entry))
 	}
 
 	// check if existing entry is older than the configured cache TTL, if so update the entry
@@ -553,7 +554,7 @@ func (a *GeoBlock) cachedRequestIP(requestIPAddr *net.IP, req *http.Request) (bo
 	}
 
 	if a.logAPIRequests {
-		a.infoLogger.Printf("%s: [%s] Loaded from database: %s", a.name, ipAddressString, entry)
+		a.infoLogger.Printf("%s: [%s] Loaded from database: %s", a.name, ipAddressString, formatIPEntry(entry))
 	}
 
 	// check if existing entry is older than the configured cache TTL, if so update the entry
@@ -642,7 +643,7 @@ func (a *GeoBlock) createNewIPEntry(req *http.Request, ipAddressString string) (
 	a.ipDatabasePersistence.MarkDirty() // new entry in the cache
 
 	if a.logAPIRequests {
-		a.infoLogger.Printf("%s: [%s] added to database: %s", a.name, ipAddressString, entry)
+		a.infoLogger.Printf("%s: [%s] added to database: %s", a.name, ipAddressString, formatIPEntry(entry))
 	}
 
 	return entry, nil
