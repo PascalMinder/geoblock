@@ -169,6 +169,7 @@ This configuration might not work. It's just to give you an idea how to configur
 - `allowLocalRequests`: If set to true, will not block request from [Private IP Ranges](https://de.wikipedia.org/wiki/Private_IP-Adresse)
 - `logLocalRequests`: If set to true, will log every connection from any IP in the private IP range
 - `api`: API URI used for querying the country associated with the connecting IP
+- `apiCountryField`: optional, name of the JSON field holding the country code when the API answers in JSON
 - `countries`: list of allowed countries
 - `blackListMode`: set to `false` so the plugin is running in `whitelist mode`
 
@@ -473,6 +474,19 @@ Defines the API URL for the IP to Country resolution. The IP to fetch can be add
 ### API Timeout `apiTimeoutMs`
 
 Timeout for the call to the api uri.
+
+### API country field `apiCountryField`
+
+By default the API is expected to answer with the two-letter country code as plain text. For an API that answers with a JSON object instead, set `apiCountryField` to the name of the top-level field that holds the country code. A `null` value in that field counts as an unknown country, see [`allowUnknownCountries`](#allow-unknown-countries-allowunknowncountries). A response that is not a JSON object, or has no such field, counts as an API failure.
+
+For example, with [IP2Location.io](https://www.ip2location.io/):
+
+```yml
+api: "https://api.ip2location.io/?ip={ip}"
+apiCountryField: "country_code"
+```
+
+Without a key IP2Location.io allows 1,000 lookups a day. A free key from [ip2location.io/sign-up](https://www.ip2location.io/sign-up) allows 50,000 a month and is added to the URI as `&key=YOUR_API_KEY`. The URI, key included, appears in the log when [`logApiRequests`](#log-api-requests-logapirequests) is enabled.
 
 ### Ignore the API timeout error `ignoreAPITimeout`
 
