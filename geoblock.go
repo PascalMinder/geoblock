@@ -4,6 +4,7 @@ package geoblock
 import (
 	"context"
 	"encoding/gob"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,9 @@ const (
 	// response is a two-letter country code (or a short unknown sentinel), so
 	// anything larger is invalid and must not be buffered.
 	maxAPIResponseBytes = 64
+	// maxJSONAPIResponseBytes bounds a JSON response when apiCountryField is
+	// set. JSON APIs answer with more fields than the country code.
+	maxJSONAPIResponseBytes = 4096
 	// apiMaxIdleConnsPerHost sizes the keep-alive connection pool towards the
 	// geolocation API. This allows to avoid a fresh TLS handshake for most
 	// calls.
@@ -59,6 +63,7 @@ type Config struct {
 	LogAllowedRequests           bool     `yaml:"logAllowedRequests"`
 	LogAPIRequests               bool     `yaml:"logApiRequests"`
 	API                          string   `yaml:"api"`
+	APICountryField              string   `yaml:"apiCountryField"`
 	APITimeoutMs                 int      `yaml:"apiTimeoutMs"`
 	IgnoreAPITimeout             bool     `yaml:"ignoreApiTimeout"`
 	IgnoreAPIFailures            bool     `yaml:"ignoreApiFailures"`
@@ -113,6 +118,7 @@ type GeoBlock struct {
 	logAllowedRequests           bool
 	logAPIRequests               bool
 	apiURI                       string
+	apiCountryField              string
 	apiClient                    *http.Client
 	cacheTTL                     time.Duration
 	ignoreAPITimeout             bool
@@ -260,6 +266,7 @@ func buildGeoBlock(
 		logAllowedRequests:           config.LogAllowedRequests,
 		logAPIRequests:               config.LogAPIRequests,
 		apiURI:                       config.API,
+		apiCountryField:              config.APICountryField,
 		apiClient:                    newAPIClient(config.APITimeoutMs),
 		cacheTTL:                     time.Duration(config.CacheTTLSeconds) * time.Second,
 		ignoreAPITimeout:             config.IgnoreAPITimeout,
@@ -703,9 +710,13 @@ func (a *GeoBlock) callGeoJS(ctx context.Context, ipAddress string) (string, err
 	if err != nil {
 		return "", err
 	}
+	responseLimit := int64(maxAPIResponseBytes)
+	if len(a.apiCountryField) > 0 {
+		responseLimit = maxJSONAPIResponseBytes
+	}
 	defer func() {
 		// Drain (bounded) so the keep-alive connection can be reused.
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxAPIResponseBytes))
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, responseLimit))
 		_ = res.Body.Close()
 	}()
 
@@ -715,13 +726,24 @@ func (a *GeoBlock) callGeoJS(ctx context.Context, ipAddress string) (string, err
 
 	// Never buffer more than a plausible response. An oversized body fails the
 	// length check below instead of exhausting memory.
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxAPIResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(res.Body, responseLimit))
 	if err != nil {
 		return "", err
 	}
 
 	sb := string(body)
 	countryCode := strings.TrimSuffix(sb, "\n")
+
+	if len(a.apiCountryField) > 0 {
+		var known bool
+		countryCode, known, err = readJSONCountryField(body, a.apiCountryField)
+		if err != nil {
+			return "", err
+		}
+		if !known {
+			return unknownCountryCode, nil
+		}
+	}
 
 	// api response for unknown country
 	if countryCode == a.unknownCountryCode {
@@ -737,6 +759,30 @@ func (a *GeoBlock) callGeoJS(ctx context.Context, ipAddress string) (string, err
 	}
 
 	return countryCode, nil
+}
+
+// readJSONCountryField reads the country code from a top-level field of a JSON
+// API response. A null field means the API has no country for the address.
+func readJSONCountryField(body []byte, field string) (string, bool, error) {
+	var response map[string]interface{}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return "", false, fmt.Errorf("API response is not a JSON object: %w", err)
+	}
+
+	value, ok := response[field]
+	if !ok {
+		return "", false, fmt.Errorf("API response has no field %q", field)
+	}
+	if value == nil {
+		return "", false, nil
+	}
+
+	countryCode, ok := value.(string)
+	if !ok {
+		return "", false, fmt.Errorf("API response field %q is not a string", field)
+	}
+
+	return countryCode, true, nil
 }
 
 func (a *GeoBlock) readIPGeolocationHTTPHeader(req *http.Request, name string) (string, error) {
@@ -899,6 +945,9 @@ func printConfiguration(name string, config *Config, logger *log.Logger) {
 		)
 	}
 	logger.Printf("%s: API uri: %s", name, config.API)
+	if len(config.APICountryField) > 0 {
+		logger.Printf("%s: API country field: %s", name, config.APICountryField)
+	}
 	logger.Printf("%s: API timeout: %d", name, config.APITimeoutMs)
 	logger.Printf("%s: ignore API timeout: %t", name, config.IgnoreAPITimeout)
 	logger.Printf("%s: ignore API failures: %t", name, config.IgnoreAPIFailures)

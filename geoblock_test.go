@@ -1467,6 +1467,71 @@ func TestTimeoutOnApiResponse_AllowWhenIgnoreTimeoutTrue(t *testing.T) {
 	assertStatusCode(t, rec.Result(), http.StatusOK)
 }
 
+func newJSONCountryHandler(t *testing.T, body string, allowUnknown bool) http.Handler {
+	t.Helper()
+
+	apiStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(apiStub.Close)
+
+	cfg := createTesterConfig()
+	cfg.API = apiStub.URL + "/?ip={ip}"
+	cfg.APICountryField = "country_code"
+	cfg.UnknownCountryAPIResponse = "-"
+	cfg.AllowUnknownCountries = allowUnknown
+	cfg.Countries = append(cfg.Countries, "CH")
+
+	next := http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {})
+
+	handler, err := geoblock.New(context.Background(), next, cfg, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return handler
+}
+
+func serveFromIP(handler http.Handler, ip string) *http.Response {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://localhost", nil)
+	req.Header.Add(xForwardedFor, ip)
+
+	handler.ServeHTTP(rec, req)
+
+	return rec.Result()
+}
+
+func TestJSONCountryField_AllowedCountry(t *testing.T) {
+	// A full IP2Location.io answer is longer than a plain-text country code.
+	body := `{"ip":"82.220.110.18","country_code":"CH","country_name":"Switzerland",` +
+		`"region_name":"Zurich","city_name":"Zurich","latitude":47.36667,"longitude":8.55,` +
+		`"zip_code":"8000","time_zone":"+01:00","asn":"13030","as":"Init7 (Switzerland) Ltd.","is_proxy":false}`
+
+	assertStatusCode(t, serveFromIP(newJSONCountryHandler(t, body, false), chExampleIP), http.StatusOK)
+}
+
+func TestJSONCountryField_DeniedCountry(t *testing.T) {
+	body := `{"ip":"99.220.109.148","country_code":"CA","country_name":"Canada"}`
+
+	assertStatusCode(t, serveFromIP(newJSONCountryHandler(t, body, false), caExampleIP), http.StatusForbidden)
+}
+
+func TestJSONCountryField_UnknownCountry(t *testing.T) {
+	for _, body := range []string{`{"country_code":"-"}`, `{"country_code":null}`} {
+		assertStatusCode(t, serveFromIP(newJSONCountryHandler(t, body, true), chExampleIP), http.StatusOK)
+		assertStatusCode(t, serveFromIP(newJSONCountryHandler(t, body, false), chExampleIP), http.StatusForbidden)
+	}
+}
+
+func TestJSONCountryField_InvalidResponseIsAFailure(t *testing.T) {
+	for _, body := range []string{`{"error":{"error_code":10001}}`, `CH`, `{"country_code":41}`} {
+		assertStatusCode(t, serveFromIP(newJSONCountryHandler(t, body, true), chExampleIP), http.StatusForbidden)
+	}
+}
+
 func TestErrorOnApiResponse_AllowWhenIgnoreAPIFailuresTrue(t *testing.T) {
 	// Stub server that fails to respond correctly.
 	apiStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
