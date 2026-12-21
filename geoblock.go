@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	lru "github.com/PascalMinder/geoblock/lrucache"
@@ -112,6 +113,7 @@ func CreateConfig() *Config {
 // GeoBlock a Traefik plugin.
 type GeoBlock struct {
 	next                         http.Handler
+	lookups                      *lookupGroup
 	silentStartUp                bool
 	allowLocalRequests           bool
 	logLocalRequests             bool
@@ -290,6 +292,7 @@ func buildGeoBlock(
 		name:                         name,
 		infoLogger:                   logger,
 		ipDatabasePersistence:        ipDB, // may be nil => feature OFF
+		lookups:                      &lookupGroup{calls: make(map[string]*lookupCall)},
 	}
 }
 
@@ -670,7 +673,7 @@ func (a *GeoBlock) getCountryCode(req *http.Request, ipAddressString string) (st
 		)
 	}
 
-	country, err := a.callGeoJS(req.Context(), ipAddressString)
+	country, err := a.lookupCountry(req.Context(), ipAddressString)
 	if err != nil {
 		if !os.IsTimeout(err) && !a.ignoreAPITimeout {
 			a.infoLogger.Printf("%s: %s", a.name, err)
@@ -679,6 +682,60 @@ func (a *GeoBlock) getCountryCode(req *http.Request, ipAddressString string) (st
 	}
 
 	return country, nil
+}
+
+// lookupCall is one API lookup in flight. Requests for the same IP that arrive
+// while it runs wait for its result instead of calling the API themselves.
+type lookupCall struct {
+	done    chan struct{}
+	country string
+	err     error
+}
+
+// lookupGroup tracks the API lookups in flight, by IP address.
+type lookupGroup struct {
+	mu    sync.Mutex
+	calls map[string]*lookupCall
+}
+
+// lookupCountry calls the API once per IP at a time. A page load from a new
+// client sends many requests at once; without this each one would query the
+// API, which multiplies the load on it and the chance of a timeout.
+func (a *GeoBlock) lookupCountry(ctx context.Context, ipAddress string) (string, error) {
+	for {
+		a.lookups.mu.Lock()
+		call, inFlight := a.lookups.calls[ipAddress]
+		if !inFlight {
+			call = &lookupCall{done: make(chan struct{})}
+			a.lookups.calls[ipAddress] = call
+		}
+		a.lookups.mu.Unlock()
+
+		if !inFlight {
+			call.country, call.err = a.callGeoJS(ctx, ipAddress)
+
+			a.lookups.mu.Lock()
+			delete(a.lookups.calls, ipAddress)
+			a.lookups.mu.Unlock()
+			close(call.done)
+
+			return call.country, call.err
+		}
+
+		select {
+		case <-call.done:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+
+		// The request that ran the lookup went away. That says nothing
+		// about this request, so it runs a lookup of its own.
+		if errors.Is(call.err, context.Canceled) && ctx.Err() == nil {
+			continue
+		}
+
+		return call.country, call.err
+	}
 }
 
 // newAPIClient builds the shared HTTP client for country lookups. All calls go
