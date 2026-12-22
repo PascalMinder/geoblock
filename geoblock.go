@@ -761,19 +761,29 @@ func (a *GeoBlock) callGeoJS(ctx context.Context, ipAddress string) (string, err
 	return countryCode, nil
 }
 
-// readJSONCountryField reads the country code from a top-level field of a JSON
-// API response. A null field means the API has no country for the address.
+// readJSONCountryField reads the country code from a field of a JSON API
+// response. A dot in field reaches a nested one, e.g. "location.country". A
+// null or empty field means the API has no country for the address.
 func readJSONCountryField(body []byte, field string) (string, bool, error) {
 	var response map[string]interface{}
 	if err := json.Unmarshal(body, &response); err != nil {
 		return "", false, fmt.Errorf("API response is not a JSON object: %w", err)
 	}
 
-	value, ok := response[field]
+	path := strings.Split(field, ".")
+	for _, parent := range path[:len(path)-1] {
+		nested, ok := response[parent].(map[string]interface{})
+		if !ok {
+			return "", false, fmt.Errorf("API response has no field %q", field)
+		}
+		response = nested
+	}
+
+	value, ok := response[path[len(path)-1]]
 	if !ok {
 		return "", false, fmt.Errorf("API response has no field %q", field)
 	}
-	if value == nil {
+	if value == nil || value == "" {
 		return "", false, nil
 	}
 
