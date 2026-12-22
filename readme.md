@@ -477,7 +477,7 @@ Timeout for the call to the api uri.
 
 ### API country field `apiCountryField`
 
-By default the API is expected to answer with the two-letter country code as plain text. For an API that answers with a JSON object instead, set `apiCountryField` to the name of the top-level field that holds the country code. A `null` value in that field counts as an unknown country, see [`allowUnknownCountries`](#allow-unknown-countries-allowunknowncountries). A response that is not a JSON object, or has no such field, counts as an API failure.
+By default the API is expected to answer with the two-letter country code as plain text. For an API that answers with a JSON object instead, set `apiCountryField` to the name of the field that holds the country code, with a dot for a nested one (`location.country`). A `null` or empty value in that field counts as an unknown country, see [`allowUnknownCountries`](#allow-unknown-countries-allowunknowncountries). A response that is not a JSON object, or has no such field, counts as an API failure.
 
 For example, with [IP2Location.io](https://www.ip2location.io/):
 
@@ -487,6 +487,15 @@ apiCountryField: "country_code"
 ```
 
 Without a key IP2Location.io allows 1,000 lookups a day. A free key from [ip2location.io/sign-up](https://www.ip2location.io/sign-up) allows 50,000 a month and is added to the URI as `&key=YOUR_API_KEY`. The URI, key included, appears in the log when [`logApiRequests`](#log-api-requests-logapirequests) is enabled.
+
+Or with [InternetData](https://internetdata.io/?utm_source=github&utm_medium=referral&utm_campaign=integration-geoblock), which nests the country in `location`:
+
+```yml
+api: "https://api.internetdata.io/{ip}"
+apiCountryField: "location.country"
+```
+
+An API key is optional and is added to the URI as `?apikey=YOUR_API_KEY`. See its [terms](https://internetdata.io/terms?utm_source=github&utm_medium=referral&utm_campaign=integration-geoblock) and [privacy policy](https://internetdata.io/privacy?utm_source=github&utm_medium=referral&utm_campaign=integration-geoblock).
 
 ### Ignore the API timeout error `ignoreAPITimeout`
 

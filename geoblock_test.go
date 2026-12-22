@@ -1470,6 +1470,12 @@ func TestTimeoutOnApiResponse_AllowWhenIgnoreTimeoutTrue(t *testing.T) {
 func newJSONCountryHandler(t *testing.T, body string, allowUnknown bool) http.Handler {
 	t.Helper()
 
+	return newJSONCountryFieldHandler(t, body, "country_code", allowUnknown)
+}
+
+func newJSONCountryFieldHandler(t *testing.T, body, field string, allowUnknown bool) http.Handler {
+	t.Helper()
+
 	apiStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -1479,7 +1485,7 @@ func newJSONCountryHandler(t *testing.T, body string, allowUnknown bool) http.Ha
 
 	cfg := createTesterConfig()
 	cfg.API = apiStub.URL + "/?ip={ip}"
-	cfg.APICountryField = "country_code"
+	cfg.APICountryField = field
 	cfg.UnknownCountryAPIResponse = "-"
 	cfg.AllowUnknownCountries = allowUnknown
 	cfg.Countries = append(cfg.Countries, "CH")
@@ -1529,6 +1535,36 @@ func TestJSONCountryField_UnknownCountry(t *testing.T) {
 func TestJSONCountryField_InvalidResponseIsAFailure(t *testing.T) {
 	for _, body := range []string{`{"error":{"error_code":10001}}`, `CH`, `{"country_code":41}`} {
 		assertStatusCode(t, serveFromIP(newJSONCountryHandler(t, body, true), chExampleIP), http.StatusForbidden)
+	}
+}
+
+func TestJSONCountryField_NestedField(t *testing.T) {
+	// InternetData keeps the country in a nested object.
+	full := `{"ip":"82.220.110.18","is_bogon":false,"location":{"continent":"EU","country":"CH","country_name":"Switzerland"},` +
+		`"asn":{"asn":13030,"name":"Init7 (Switzerland) Ltd.","country":"CH"}}`
+
+	tests := []struct {
+		name         string
+		body         string
+		allowUnknown bool
+		expected     int
+	}{
+		{"allowed country", full, false, http.StatusOK},
+		{"denied country", `{"location":{"country":"CA"}}`, false, http.StatusForbidden},
+		{"empty country, unknown allowed", `{"location":{"country":""}}`, true, http.StatusOK},
+		{"empty country, unknown denied", `{"location":{"country":""}}`, false, http.StatusForbidden},
+		{"null country, unknown allowed", `{"location":{"country":null}}`, true, http.StatusOK},
+		{"no parent", `{"error":"invalid API key"}`, true, http.StatusForbidden},
+		{"parent is not an object", `{"location":"CH"}`, true, http.StatusForbidden},
+		{"no field in the parent", `{"location":{}}`, true, http.StatusForbidden},
+		{"field at the top level only", `{"country":"CH"}`, true, http.StatusForbidden},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := newJSONCountryFieldHandler(t, tt.body, "location.country", tt.allowUnknown)
+			assertStatusCode(t, serveFromIP(handler, chExampleIP), tt.expected)
+		})
 	}
 }
 
